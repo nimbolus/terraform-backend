@@ -23,10 +23,11 @@ import (
 	"github.com/nimbolus/terraform-backend/pkg/version"
 )
 
-func HTTPResponse(w http.ResponseWriter, r *http.Request, code int, body string) {
-	log.Tracef("response: %d %s", code, body)
+// HTTPResponse takes the body as bytes, so that states aren't copied for the response.
+func HTTPResponse(w http.ResponseWriter, r *http.Request, code int, body []byte) {
+	log.Tracef("response: %d %s", code, traceBody(body))
 	w.WriteHeader(code)
-	if _, err := fmt.Fprint(w, body); err != nil {
+	if _, err := w.Write(body); err != nil {
 		log.Debugf("failed to write response: %v", err)
 	}
 
@@ -56,6 +57,19 @@ func methodLabel(method string) string {
 	return "other"
 }
 
+// traceBody returns the body for a trace log line. Bodies contain decrypted states, which hold
+// credentials and keys, so only their size is logged unless LOG_BODIES is enabled.
+func traceBody(body []byte) string {
+	if !log.IsLevelEnabled(log.TraceLevel) {
+		return ""
+	}
+	if viper.GetBool("log_bodies") {
+		return string(body)
+	}
+
+	return fmt.Sprintf("<%d bytes redacted>", len(body))
+}
+
 // routeTemplate returns the path template of the matched route (e.g. /state/{project}/{name}),
 // so that the metric labels don't grow with every requested state path.
 func routeTemplate(r *http.Request) string {
@@ -70,12 +84,16 @@ func routeTemplate(r *http.Request) string {
 
 func HealthHandler(w http.ResponseWriter, r *http.Request) {
 	log.Debugf("%s %s", r.Method, r.URL.Path)
-	HTTPResponse(w, r, http.StatusOK, "")
+	HTTPResponse(w, r, http.StatusOK, nil)
 }
 
 func StateHandler(store storage.Storage, locker lock.Locker, kms kms.KMS) func(http.ResponseWriter, *http.Request) {
 	viper.SetDefault("max_body_size", 100<<20)
 	maxBodySize := viper.GetInt64("max_body_size")
+
+	if viper.GetBool("log_bodies") {
+		log.Warn("LOG_BODIES is enabled: request and response bodies, including decrypted states, are logged at trace level")
+	}
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		defer func() { _ = r.Body.Close() }()
@@ -92,12 +110,12 @@ func StateHandler(store storage.Storage, locker lock.Locker, kms kms.KMS) func(h
 
 		if ok, err := auth.Authenticate(r, state); err != nil {
 			log.Warnf("failed process authentication for state id %s: %v", state.ID, err)
-			HTTPResponse(w, r, http.StatusForbidden, err.Error())
+			HTTPResponse(w, r, http.StatusForbidden, []byte(err.Error()))
 
 			return
 		} else if !ok {
 			log.Warnf("failed to authenticate request for state id %s", state.ID)
-			HTTPResponse(w, r, http.StatusForbidden, "Permission denied")
+			HTTPResponse(w, r, http.StatusForbidden, []byte("Permission denied"))
 
 			return
 		}
@@ -107,17 +125,17 @@ func StateHandler(store storage.Storage, locker lock.Locker, kms kms.KMS) func(h
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err, &maxBytesErr) {
 				log.Warnf("request body for state id %s exceeds limit of %d bytes", state.ID, maxBodySize)
-				HTTPResponse(w, r, http.StatusRequestEntityTooLarge, "Request body too large")
+				HTTPResponse(w, r, http.StatusRequestEntityTooLarge, []byte("Request body too large"))
 
 				return
 			}
 
-			HTTPResponse(w, r, http.StatusInternalServerError, err.Error())
+			HTTPResponse(w, r, http.StatusInternalServerError, []byte(err.Error()))
 
 			return
 		}
 
-		log.Tracef("request: %s %s: %s", r.Method, r.URL.Path, body)
+		log.Tracef("request: %s %s: %s", r.Method, r.URL.Path, traceBody(body))
 
 		switch r.Method {
 		case "LOCK":
@@ -132,7 +150,7 @@ func StateHandler(store storage.Storage, locker lock.Locker, kms kms.KMS) func(h
 			Delete(w, r, state, locker, store)
 		default:
 			log.Warnf("unknown method %s called", r.Method)
-			HTTPResponse(w, r, http.StatusNotImplemented, "Not implemented")
+			HTTPResponse(w, r, http.StatusNotImplemented, []byte("Not implemented"))
 
 			return
 		}
@@ -144,31 +162,31 @@ func Lock(w http.ResponseWriter, r *http.Request, state *terraform.State, body [
 
 	if err := json.Unmarshal(body, &state.Lock); err != nil {
 		log.Errorf("failed to unmarshal lock info: %v", err)
-		HTTPResponse(w, r, http.StatusBadRequest, "")
+		HTTPResponse(w, r, http.StatusBadRequest, nil)
 		return
 	}
 
 	if ok, err := locker.Lock(state); err != nil {
 		log.Errorf("failed to lock state with id %s: %v", state.ID, err)
-		HTTPResponse(w, r, http.StatusInternalServerError, "")
+		HTTPResponse(w, r, http.StatusInternalServerError, nil)
 	} else if !ok {
 		log.Warnf("state with id %s is already locked by %s", state.ID, state.Lock)
 
 		lockInfo, err := json.Marshal(state.Lock)
 		if err != nil {
 			log.Errorf("failed to marshal lock info: %v", err)
-			HTTPResponse(w, r, http.StatusInternalServerError, "")
+			HTTPResponse(w, r, http.StatusInternalServerError, nil)
 			return
 		}
 
-		HTTPResponse(w, r, http.StatusLocked, string(lockInfo))
+		HTTPResponse(w, r, http.StatusLocked, lockInfo)
 	} else {
 		log.Debugf("state with id %s was locked successfully", state.ID)
 
 		// The lock is held, so no write can happen during the migration.
 		migrateLegacyState(state, store)
 
-		HTTPResponse(w, r, http.StatusOK, "")
+		HTTPResponse(w, r, http.StatusOK, nil)
 	}
 }
 
@@ -179,27 +197,27 @@ func Unlock(w http.ResponseWriter, r *http.Request, state *terraform.State, body
 		state.Lock = terraform.LockInfo{}
 	} else if err := json.Unmarshal(body, &state.Lock); err != nil {
 		log.Errorf("failed to unmarshal lock info: %v", err)
-		HTTPResponse(w, r, http.StatusBadRequest, "")
+		HTTPResponse(w, r, http.StatusBadRequest, nil)
 		return
 	}
 
 	if ok, err := locker.Unlock(state); err != nil {
 		log.Errorf("failed to unlock state with id %s: %v", state.ID, err)
-		HTTPResponse(w, r, http.StatusInternalServerError, "")
+		HTTPResponse(w, r, http.StatusInternalServerError, nil)
 	} else if !ok {
 		log.Warnf("failed to unlock state with id %s: locks not equal", state.ID)
 
 		lockInfo, err := json.Marshal(state.Lock)
 		if err != nil {
 			log.Errorf("failed to marshal lock info: %v", err)
-			HTTPResponse(w, r, http.StatusInternalServerError, "")
+			HTTPResponse(w, r, http.StatusInternalServerError, nil)
 			return
 		}
 
-		HTTPResponse(w, r, http.StatusBadRequest, string(lockInfo))
+		HTTPResponse(w, r, http.StatusBadRequest, lockInfo)
 	} else {
 		log.Debugf("state with id %s was unlocked successfully", state.ID)
-		HTTPResponse(w, r, http.StatusOK, "")
+		HTTPResponse(w, r, http.StatusOK, nil)
 	}
 }
 
@@ -209,11 +227,11 @@ func Get(w http.ResponseWriter, r *http.Request, state *terraform.State, store s
 	data, err := readState(state, store)
 	if errors.Is(err, storage.ErrStateNotFound) {
 		log.Debugf("state with id %s does not exist", state.ID)
-		HTTPResponse(w, r, http.StatusNotFound, err.Error())
+		HTTPResponse(w, r, http.StatusNotFound, []byte(err.Error()))
 		return
 	} else if err != nil {
 		log.Warnf("failed to get state with id %s: %v", state.ID, err)
-		HTTPResponse(w, r, http.StatusBadRequest, err.Error())
+		HTTPResponse(w, r, http.StatusBadRequest, []byte(err.Error()))
 		return
 	}
 
@@ -221,12 +239,12 @@ func Get(w http.ResponseWriter, r *http.Request, state *terraform.State, store s
 		data, err = kms.Decrypt(data)
 		if err != nil {
 			log.Errorf("failed to decrypt state with id %s: %v", state.ID, err)
-			HTTPResponse(w, r, http.StatusInternalServerError, "")
+			HTTPResponse(w, r, http.StatusInternalServerError, nil)
 			return
 		}
 	}
 
-	HTTPResponse(w, r, http.StatusOK, string(data))
+	HTTPResponse(w, r, http.StatusOK, data)
 }
 
 // readState returns the encrypted data of the state. States that weren't written since v0.3.0 are read from their
@@ -262,13 +280,13 @@ func Post(w http.ResponseWriter, r *http.Request, state *terraform.State, body [
 	lock, err := locker.GetLock(state)
 	if err != nil {
 		log.Warnf("failed to get lock for state with id %s: %v", state.ID, err)
-		HTTPResponse(w, r, http.StatusBadRequest, "")
+		HTTPResponse(w, r, http.StatusBadRequest, nil)
 		return
 	}
 
 	if lock.ID != reqLockID {
 		log.Warnf("attempting to write state with wrong lock %s (expected %s)", reqLockID, lock.ID)
-		HTTPResponse(w, r, http.StatusBadRequest, "")
+		HTTPResponse(w, r, http.StatusBadRequest, nil)
 		return
 	}
 
@@ -277,21 +295,21 @@ func Post(w http.ResponseWriter, r *http.Request, state *terraform.State, body [
 	state.Data, err = kms.Encrypt(body)
 	if err != nil {
 		log.Errorf("failed to encrypt state with id %s: %v", state.ID, err)
-		HTTPResponse(w, r, http.StatusInternalServerError, "")
+		HTTPResponse(w, r, http.StatusInternalServerError, nil)
 		return
 	}
 
 	err = saveState(state, store)
 	if err != nil {
 		log.Warnf("failed to save state with id %s: %v", state.ID, err)
-		HTTPResponse(w, r, http.StatusBadRequest, err.Error())
+		HTTPResponse(w, r, http.StatusBadRequest, []byte(err.Error()))
 		return
 	}
 
 	// The lock migrates legacy states, this only cleans up if that failed. A failure is logged, the new ID is read first.
 	_ = deleteLegacyState(state, store)
 
-	HTTPResponse(w, r, http.StatusOK, "")
+	HTTPResponse(w, r, http.StatusOK, nil)
 }
 
 // saveState stores the encrypted data of the state with its metadata.
@@ -323,7 +341,7 @@ func Delete(w http.ResponseWriter, r *http.Request, state *terraform.State, lock
 	locked, err := locker.Lock(state)
 	if err != nil {
 		log.Errorf("failed to lock state with id %s for deletion: %v", state.ID, err)
-		HTTPResponse(w, r, http.StatusInternalServerError, "")
+		HTTPResponse(w, r, http.StatusInternalServerError, nil)
 		return
 	}
 
@@ -334,11 +352,11 @@ func Delete(w http.ResponseWriter, r *http.Request, state *terraform.State, lock
 		lockInfo, err := json.Marshal(state.Lock)
 		if err != nil {
 			log.Errorf("failed to marshal lock info: %v", err)
-			HTTPResponse(w, r, http.StatusInternalServerError, "")
+			HTTPResponse(w, r, http.StatusInternalServerError, nil)
 			return
 		}
 
-		HTTPResponse(w, r, http.StatusLocked, string(lockInfo))
+		HTTPResponse(w, r, http.StatusLocked, lockInfo)
 		return
 	}
 
@@ -353,14 +371,14 @@ func Delete(w http.ResponseWriter, r *http.Request, state *terraform.State, lock
 
 	if unlocked, err := locker.Unlock(state); err != nil || !unlocked {
 		log.Errorf("failed to release lock of state with id %s after deletion: unlocked=%t, err=%v", state.ID, unlocked, err)
-		HTTPResponse(w, r, http.StatusInternalServerError, "failed to release the lock")
+		HTTPResponse(w, r, http.StatusInternalServerError, []byte("failed to release the lock"))
 		return
 	}
 
 	if deleteErr != nil {
-		HTTPResponse(w, r, http.StatusInternalServerError, deleteErr.Error())
+		HTTPResponse(w, r, http.StatusInternalServerError, []byte(deleteErr.Error()))
 		return
 	}
 
-	HTTPResponse(w, r, http.StatusOK, "")
+	HTTPResponse(w, r, http.StatusOK, nil)
 }

@@ -51,6 +51,7 @@ The following table describes the default configuration, although the backend se
 | Environment Variable | Type   | Default     | Description                                                                                                          |
 |----------------------|--------|-------------|----------------------------------------------------------------------------------------------------------------------|
 | LOG_LEVEL            | string | `info`      | Log level (options are: `fatal`, `info`, `warning`, `debug`, `trace`)                                                |
+| LOG_BODIES           | bool   | `false`     | Log request and response bodies at `trace` level. They contain decrypted states, so only enable it for debugging     |
 | LISTEN_ADDR          | string | `:8080`     | Address the HTTP server listens on                                                                                   |
 | TLS_KEY              | string | --          | Path to TLS key file for listening with TLS (fallback to HTTP if not specified)                                      |
 | TLS_CERT             | string | --          | Path to TLS certificate file for listening with TLS (fallback to HTTP if not specified)                              |
