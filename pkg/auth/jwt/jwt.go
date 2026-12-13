@@ -3,7 +3,10 @@ package jwt
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
+	"sync"
+	"time"
 
 	"cel.dev/cel-go/cel"
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -35,6 +38,13 @@ type Config struct {
 	ValidationExpression string
 }
 
+const (
+	// httpTimeout limits the OIDC discovery and JWKS requests.
+	httpTimeout = 10 * time.Second
+	// discoveryRetryInterval is the minimum time between two discovery attempts after a failure.
+	discoveryRetryInterval = 10 * time.Second
+)
+
 type defaultClaim struct {
 	TerraformBackend struct {
 		Project string `json:"project"`
@@ -48,6 +58,11 @@ type JWTAuth struct {
 	projectExpression    cel.Program
 	stateExpression      cel.Program
 	validationExpression cel.Program
+
+	mu            sync.Mutex
+	verifier      *oidc.IDTokenVerifier
+	lastErr       error
+	lastAttemptAt time.Time
 }
 
 // NewJWTAuth creates a JWT authenticator and compiles the expressions of the config.
@@ -87,15 +102,40 @@ func (j *JWTAuth) GetName() string {
 	return Name
 }
 
+// getVerifier runs the OIDC discovery once and caches the verifier. The verifier's key set
+// caches the JWKS and only refetches it for an unknown key ID. A failed discovery is retried
+// at most every discoveryRetryInterval, so that clients can't drive requests to the identity provider.
+func (j *JWTAuth) getVerifier() (*oidc.IDTokenVerifier, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	if j.verifier != nil {
+		return j.verifier, nil
+	}
+	if j.lastErr != nil && time.Since(j.lastAttemptAt) < discoveryRetryInterval {
+		return nil, j.lastErr
+	}
+
+	j.lastAttemptAt = time.Now()
+	ctx := oidc.ClientContext(context.Background(), &http.Client{Timeout: httpTimeout})
+	provider, err := oidc.NewProvider(ctx, j.issuerURL)
+	if err != nil {
+		j.lastErr = fmt.Errorf("failed to discover OIDC provider: %w", err)
+		return nil, j.lastErr
+	}
+
+	j.verifier = provider.Verifier(&oidc.Config{
+		ClientID: j.clientID,
+	})
+	j.lastErr = nil
+	return j.verifier, nil
+}
+
 func (j *JWTAuth) Authenticate(secret string, s *terraform.State) (bool, error) {
-	provider, err := oidc.NewProvider(context.Background(), j.issuerURL)
+	verifier, err := j.getVerifier()
 	if err != nil {
 		return false, err
 	}
-
-	verifier := provider.Verifier(&oidc.Config{
-		ClientID: j.clientID,
-	})
 
 	token, err := verifier.Verify(context.Background(), secret)
 	if err != nil {
