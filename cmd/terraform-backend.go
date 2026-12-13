@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"time"
@@ -30,6 +31,13 @@ func main() {
 		os.Exit(runCommand(os.Args[1:]))
 	}
 
+	tlsKey := viper.GetString("tls_key")
+	tlsCert := viper.GetString("tls_cert")
+	useTLS, err := tlsEnabled(tlsKey, tlsCert)
+	if err != nil {
+		log.Fatal(err.Error())
+	}
+
 	store, err := server.GetStorage()
 	if err != nil {
 		log.Fatal(err.Error())
@@ -54,8 +62,6 @@ func main() {
 
 	viper.SetDefault("listen_addr", ":8080")
 	addr := viper.GetString("listen_addr")
-	tlsKey := viper.GetString("tls_key")
-	tlsCert := viper.GetString("tls_cert")
 
 	viper.SetDefault("metrics_listen_addr", ":8081")
 	metricsAddr := viper.GetString("metrics_listen_addr")
@@ -84,14 +90,29 @@ func main() {
 
 	srv := newHTTPServer(addr, r)
 
-	if tlsKey != "" && tlsCert != "" {
+	if useTLS {
 		log.Printf("listening on %s with tls", addr)
 		err = srv.ListenAndServeTLS(tlsCert, tlsKey)
 	} else {
-		log.Printf("listening on %s", addr)
+		log.Warnf("listening on %s without tls", addr)
 		err = srv.ListenAndServe()
 	}
 	log.Fatalf("failed to listen on %s: %v", addr, err)
+}
+
+// tlsEnabled reports whether the server listens with TLS. Setting only one of TLS_KEY and TLS_CERT
+// is an error, so that a typo or a missing secret doesn't silently fall back to plain HTTP.
+func tlsEnabled(key, cert string) (bool, error) {
+	switch {
+	case key != "" && cert != "":
+		return true, nil
+	case key != "":
+		return false, fmt.Errorf("TLS_KEY is set, but TLS_CERT is not: set both to listen with TLS, or neither to listen without")
+	case cert != "":
+		return false, fmt.Errorf("TLS_CERT is set, but TLS_KEY is not: set both to listen with TLS, or neither to listen without")
+	default:
+		return false, nil
+	}
 }
 
 // newHTTPServer returns a server with timeouts, so that slow or idle clients can't hold connections open indefinitely.
