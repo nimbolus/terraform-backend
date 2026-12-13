@@ -76,7 +76,8 @@ var (
 )
 
 // jwtAuthenticator returns the JWT authenticator for the current config. It is
-// only recreated if the config changed, as compiling its expressions is expensive.
+// only recreated if the config changed, as compiling its expressions is expensive
+// and it caches the OIDC discovery and the JWKS.
 func jwtAuthenticator(issuerURL string) (*jwt.JWTAuth, error) {
 	viper.SetDefault("auth_jwt_oidc_client_id", "terraform-backend")
 	cfg := jwt.Config{
