@@ -96,5 +96,6 @@ func (p *PostgresStorage) ListStateIDs() ([]string, error) {
 }
 
 func (p *PostgresStorage) DeleteState(id string) error {
-	return p.db.QueryRow(`DELETE FROM `+p.table+` WHERE state_id = $1`, id).Err()
+	_, err := p.db.Exec(`DELETE FROM `+p.table+` WHERE state_id = $1`, id)
+	return err
 }
