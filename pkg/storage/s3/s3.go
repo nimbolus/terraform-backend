@@ -66,7 +66,7 @@ func (s *S3Storage) GetState(id string) (*terraform.State, error) {
 	if err != nil {
 		return state, err
 	}
-	defer obj.Close()
+	defer func() { _ = obj.Close() }()
 
 	buf := new(bytes.Buffer)
 	if _, err := buf.ReadFrom(obj); err != nil {

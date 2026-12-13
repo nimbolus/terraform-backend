@@ -26,7 +26,9 @@ import (
 func HTTPResponse(w http.ResponseWriter, r *http.Request, code int, body string) {
 	log.Tracef("response: %d %s", code, body)
 	w.WriteHeader(code)
-	fmt.Fprint(w, body)
+	if _, err := fmt.Fprint(w, body); err != nil {
+		log.Debugf("failed to write response: %v", err)
+	}
 
 	requestCount.With(prometheus.Labels{
 		"method": methodLabel(r.Method),
@@ -76,7 +78,7 @@ func StateHandler(store storage.Storage, locker lock.Locker, kms kms.KMS) func(h
 	maxBodySize := viper.GetInt64("max_body_size")
 
 	return func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 
 		vars := mux.Vars(r)
 		state := &terraform.State{
