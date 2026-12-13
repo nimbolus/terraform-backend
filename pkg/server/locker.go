@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/spf13/viper"
 
@@ -28,7 +29,18 @@ func GetLocker() (lock.Locker, error) {
 			return nil, fmt.Errorf("creating redis pool: %w", err)
 		}
 
-		locker = redis.NewLock(pool)
+		// viper.GetDuration would turn an invalid value into 0, which disables the expiry
+		viper.SetDefault("lock_redis_expiry", "0")
+		expiry, err := time.ParseDuration(viper.GetString("lock_redis_expiry"))
+		if err != nil {
+			return nil, fmt.Errorf("parsing LOCK_REDIS_EXPIRY: %w", err)
+		}
+
+		if expiry != 0 && expiry < time.Second {
+			return nil, fmt.Errorf("LOCK_REDIS_EXPIRY must be 0 or at least 1s: %s", expiry)
+		}
+
+		locker = redis.NewLock(pool, expiry)
 	case postgres.Name:
 		db, err := pgclient.NewClient()
 		if err != nil {
