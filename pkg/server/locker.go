@@ -23,7 +23,12 @@ func GetLocker() (lock.Locker, error) {
 	case local.Name:
 		locker = local.NewLock()
 	case redis.Name:
-		locker = redis.NewLock(redisclient.NewPool())
+		pool, err := redisclient.NewPool()
+		if err != nil {
+			return nil, fmt.Errorf("creating redis pool: %w", err)
+		}
+
+		locker = redis.NewLock(pool)
 	case postgres.Name:
 		db, err := pgclient.NewClient()
 		if err != nil {

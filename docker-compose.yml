@@ -7,6 +7,7 @@ services:
       # change the key before using the backend
       KMS_KEY: jwS6UpASMOWpEmFn7C6I47BlmPt4cpdmYLKd2E7a4Zk=
       REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: redis
       LOCK_BACKEND: redis
     ports:
       - "8080:8080"
@@ -18,6 +19,9 @@ services:
         condition: service_healthy
   redis:
     image: redis:alpine
+    command: redis-server --requirepass redis
+    environment:
+      REDISCLI_AUTH: redis # used by the healthcheck
     ports:
       - "6379:6379"
     healthcheck:
