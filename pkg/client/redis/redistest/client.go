@@ -18,8 +18,14 @@ func NewPoolIfIntegrationTest(t testing.TB) *redigo.Pool {
 	}
 
 	t.Setenv("REDIS_ADDR", "localhost:6379")
+	t.Setenv("REDIS_PASSWORD", "redis")
 
 	viper.AutomaticEnv()
 
-	return redis.NewPool()
+	pool, err := redis.NewPool()
+	if err != nil {
+		t.Fatalf("failed to create redis pool: %v", err)
+	}
+
+	return pool
 }
