@@ -15,3 +15,17 @@ func TestStorage(t *testing.T) {
 
 	util.StorageTest(t, s)
 }
+
+// TestDeleteStateReleasesConnection checks that DeleteState returns its connection to the pool.
+func TestDeleteStateReleasesConnection(t *testing.T) {
+	db := postgrestest.NewIfIntegrationTest(t)
+	s, err := NewPostgresStorage(db, "states")
+	require.NoError(t, err)
+
+	db.SetMaxOpenConns(1)
+
+	for range 5 {
+		require.NoError(t, s.DeleteState("does-not-exist"))
+	}
+	require.Equal(t, 0, db.Stats().InUse)
+}
