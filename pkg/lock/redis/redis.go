@@ -166,7 +166,7 @@ func (r *Lock) setLock(s *terraform.State) error {
 		return err
 	}
 
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	rawLock, err := json.Marshal(s.Lock)
 	if err != nil {
@@ -195,7 +195,7 @@ func (r *Lock) getLock(s *terraform.State) (terraform.LockInfo, error) {
 		return terraform.LockInfo{}, err
 	}
 
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	value, err := redigo.String(conn.Do("GET", s.ID))
 	if err != nil {
@@ -224,7 +224,7 @@ func (r *Lock) deleteLock(s *terraform.State) error {
 		return err
 	}
 
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	count, err := redigo.Int(conn.Do("DEL", s.ID))
 	if err != nil {

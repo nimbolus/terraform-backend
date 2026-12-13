@@ -21,7 +21,7 @@ func TestSecretEnvOrFile(t *testing.T) {
 
 	tmpFile, err := os.CreateTemp(os.TempDir(), "terraform-backend-test-secret-env-file")
 	require.NoError(t, err)
-	defer os.Remove(tmpFile.Name())
+	defer func() { _ = os.Remove(tmpFile.Name()) }()
 
 	_, err = tmpFile.WriteString("V3ry5ecr3tFr0mF1l3")
 	require.NoError(t, err)

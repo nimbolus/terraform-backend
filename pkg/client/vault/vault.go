@@ -105,8 +105,8 @@ func authTokenWatcher(client *vault.Client, secret *vault.Secret) error {
 		select {
 		case info := <-watcher.RenewCh():
 			log.Infof("vault auth token was renewed successfully, remaining lifetime %ds", info.Secret.Auth.LeaseDuration)
-		case _ = <-watcher.DoneCh():
-			log.Warnf("vault auth token could not be renewed, try reauthentication")
+		case err := <-watcher.DoneCh():
+			log.Warnf("vault auth token could not be renewed, try reauthentication: %v", err)
 			return nil
 		}
 	}
