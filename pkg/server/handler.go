@@ -29,10 +29,29 @@ func HTTPResponse(w http.ResponseWriter, r *http.Request, code int, body string)
 	fmt.Fprint(w, body)
 
 	requestCount.With(prometheus.Labels{
-		"method": r.Method,
+		"method": methodLabel(r.Method),
 		"path":   routeTemplate(r),
 		"code":   strconv.Itoa(code),
 	}).Inc()
+}
+
+// knownMethods are the methods served by the handlers. Clients can send any method token, so
+// others are recorded as "other" to keep the number of metric labels bounded.
+var knownMethods = map[string]bool{
+	http.MethodGet:    true,
+	http.MethodHead:   true, // health checks
+	http.MethodPost:   true,
+	http.MethodDelete: true,
+	"LOCK":            true,
+	"UNLOCK":          true,
+}
+
+func methodLabel(method string) string {
+	if knownMethods[method] {
+		return method
+	}
+
+	return "other"
 }
 
 // routeTemplate returns the path template of the matched route (e.g. /state/{project}/{name}),

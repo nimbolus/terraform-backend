@@ -68,3 +68,36 @@ func TestRouteTemplate_NoRoute(t *testing.T) {
 
 	require.Equal(t, "unknown", routeTemplate(req))
 }
+
+func TestRequestCount_MethodLabelIsBounded(t *testing.T) {
+	r, _ := newUnitTestRouter(t, 1024)
+
+	methods := []string{"FOO", "BAR", "PROPFIND"}
+	key := [3]string{"other", "/state/{project}/{name}", "403"}
+
+	before := gatherRequestCount(t)[key]
+
+	for _, method := range methods {
+		req := httptest.NewRequest(method, "/state/project1/example", nil)
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+	}
+
+	after := gatherRequestCount(t)
+	require.Equal(t, before+3, after[key])
+
+	for labels := range after {
+		require.NotContains(t, methods, labels[0], "unknown methods must not be used as label")
+	}
+}
+
+func TestMethodLabel(t *testing.T) {
+	for _, method := range []string{"GET", "HEAD", "POST", "DELETE", "LOCK", "UNLOCK"} {
+		require.Equal(t, method, methodLabel(method))
+	}
+
+	for _, method := range []string{"PUT", "FOO", "get", ""} {
+		require.Equal(t, "other", methodLabel(method))
+	}
+}
