@@ -31,4 +31,19 @@ func TestSecretEnvOrFile(t *testing.T) {
 	connStr, err = internal.SecretEnvOrFile("env_secret", "env_secret_file")
 	require.NoError(t, err)
 	require.Equal(t, "V3ry5ecr3tFr0mF1l3", connStr)
+
+	for content, expected := range map[string]string{
+		"secret\n":     "secret",
+		"secret\r\n":   "secret",
+		"secret\n\n":   "secret",
+		" secret \n":   " secret ",
+		"sec\nret\n":   "sec\nret",
+		"\nsecret\t\n": "\nsecret\t",
+	} {
+		require.NoError(t, os.WriteFile(tmpFile.Name(), []byte(content), 0o600))
+
+		secret, err := internal.SecretEnvOrFile("env_secret", "env_secret_file")
+		require.NoError(t, err)
+		require.Equal(t, expected, secret, "only trailing newlines must be removed from %q", content)
+	}
 }
