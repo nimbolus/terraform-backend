@@ -9,6 +9,7 @@ import (
 
 	"github.com/nimbolus/terraform-backend/pkg/auth/basic"
 	"github.com/nimbolus/terraform-backend/pkg/auth/jwt"
+	"github.com/nimbolus/terraform-backend/pkg/auth/keystone"
 	"github.com/nimbolus/terraform-backend/pkg/terraform"
 )
 
@@ -37,6 +38,14 @@ func Authenticate(req *http.Request, s *terraform.State) (ok bool, err error) {
 			return false, fmt.Errorf("jwt auth is not enabled")
 		}
 		authenticator, err = jwtAuthenticator(issuerURL)
+	case keystone.Name:
+		identityEndpoint := viper.GetString("auth_keystone_identity_endpoint")
+		viper.SetDefault("auth_keystone_role", "member")
+		role := viper.GetString("auth_keystone_role")
+		if identityEndpoint == "" {
+			return false, fmt.Errorf("keystone auth is not enabled")
+		}
+		authenticator = keystone.NewKeystoneAuth(identityEndpoint, role)
 	default:
 		err = fmt.Errorf("backend is not implemented")
 	}
