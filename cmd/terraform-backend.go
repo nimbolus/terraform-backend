@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -70,17 +75,25 @@ func main() {
 	r.HandleFunc("/state/{project}/{name}", server.StateHandler(store, locker, kms))
 	r.HandleFunc("/health", server.HealthHandler)
 
+	// viper.GetDuration would turn an invalid value into 0, which cuts off running requests
+	viper.SetDefault("shutdown_timeout", "25s")
+	shutdownTimeout, err := time.ParseDuration(viper.GetString("shutdown_timeout"))
+	if err != nil {
+		log.Fatalf("failed to parse SHUTDOWN_TIMEOUT: %v", err)
+	}
+
+	var servers []listener
+
 	if viper.GetString("listen_addr") != viper.GetString("metrics_listen_addr") {
 		metricsRouter := mux.NewRouter().StrictSlash(true)
 		metricsRouter.HandleFunc("/metrics", server.MetricsHandler)
 
-		go func() {
-			log.Printf("listening on %s for metrics", metricsAddr)
-			err = newHTTPServer(metricsAddr, metricsRouter).ListenAndServe()
-			if err != nil {
-				log.Fatalf("failed to listen on %s for metrics: %v", metricsAddr, err)
-			}
-		}()
+		log.Printf("listening on %s for metrics", metricsAddr)
+		servers = append(servers, listener{
+			name:   "metrics",
+			srv:    newHTTPServer(metricsAddr, metricsRouter),
+			listen: (*http.Server).ListenAndServe,
+		})
 	} else {
 		log.Printf("exposing metrics on default endpoint on %s", addr)
 		r.HandleFunc("/metrics", server.MetricsHandler)
@@ -88,16 +101,69 @@ func main() {
 
 	server.RecordMetrics(store, locker, kms)
 
-	srv := newHTTPServer(addr, r)
-
+	mainServer := listener{name: "main", srv: newHTTPServer(addr, r), listen: (*http.Server).ListenAndServe}
 	if useTLS {
 		log.Printf("listening on %s with tls", addr)
-		err = srv.ListenAndServeTLS(tlsCert, tlsKey)
+		mainServer.listen = func(s *http.Server) error { return s.ListenAndServeTLS(tlsCert, tlsKey) }
 	} else {
 		log.Warnf("listening on %s without tls", addr)
-		err = srv.ListenAndServe()
 	}
-	log.Fatalf("failed to listen on %s: %v", addr, err)
+	servers = append(servers, mainServer)
+
+	// stop on SIGINT (Ctrl+C) and SIGTERM (docker stop, Kubernetes)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// a second signal stops the server immediately
+	context.AfterFunc(ctx, stop)
+
+	if err := runServers(ctx, shutdownTimeout, servers...); err != nil {
+		log.Fatal(err.Error())
+	}
+	log.Info("server stopped")
+}
+
+type listener struct {
+	name   string
+	srv    *http.Server
+	listen func(*http.Server) error
+}
+
+// runServers runs the servers until ctx is canceled or one of them fails. Then it shuts down all
+// servers, which lets running requests finish for up to timeout. Interrupting a state write could
+// otherwise leave a lock behind, or a client that doesn't know whether its state was saved.
+func runServers(ctx context.Context, timeout time.Duration, servers ...listener) error {
+	errCh := make(chan error, len(servers))
+	for _, l := range servers {
+		go func() {
+			if err := l.listen(l.srv); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("failed to listen on %s for %s: %w", l.srv.Addr, l.name, err)
+			}
+		}()
+	}
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+		log.Infof("shutting down, waiting up to %s for running requests", timeout)
+	case runErr = <-errCh:
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	// in parallel, so that all listeners stop accepting requests right away, even if a request on one of them hangs
+	errs := make([]error, len(servers))
+	var wg sync.WaitGroup
+	for i, l := range servers {
+		wg.Go(func() {
+			if err := l.srv.Shutdown(shutdownCtx); err != nil {
+				errs[i] = fmt.Errorf("failed to shut down %s server: %w", l.name, err)
+			}
+		})
+	}
+	wg.Wait()
+
+	return errors.Join(append(errs, runErr)...)
 }
 
 // tlsEnabled reports whether the server listens with TLS. Setting only one of TLS_KEY and TLS_CERT
