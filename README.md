@@ -56,6 +56,7 @@ The following table describes the default configuration, although the backend se
 | TLS_KEY              | string | --          | Path to TLS key file for listening with TLS (HTTP if neither is set, startup fails if only one of both is set)       |
 | TLS_CERT             | string | --          | Path to TLS certificate file for listening with TLS (HTTP if neither is set, startup fails if only one is set)       |
 | MAX_BODY_SIZE        | int    | `104857600` | Maximum request body size in bytes (100 MiB), larger requests are rejected with `413`                                |
+| SHUTDOWN_TIMEOUT     | string | `25s`       | Time for running requests to finish on `SIGINT` or `SIGTERM`. Docker kills the container after 10s by default        |
 | STORAGE_BACKEND      | string | `fs`        | Module for state file storage (checkout [docs/storage.md](./docs/storage.md) for other options)                      |
 | STORAGE_FS_DIR       | string | `./states`  | File system directory for `fs` storage module to store state files                                                   |
 | KMS_BACKEND          | string | `local`     | Module used for encryption (checkout [docs/kms.md](./docs/kms.md) for other options)                                 |
