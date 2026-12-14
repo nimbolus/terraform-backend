@@ -2,6 +2,9 @@ package keystone
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"time"
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack"
@@ -9,17 +12,22 @@ import (
 	"github.com/nimbolus/terraform-backend/pkg/terraform"
 )
 
-const Name = "keystone"
+const (
+	Name = "keystone"
+
+	// httpTimeout limits the request to Keystone.
+	httpTimeout = 10 * time.Second
+)
 
 type KeystoneAuth struct {
-	ctx              context.Context
+	httpClient       http.Client
 	identityEndpoint string
 	role             string
 }
 
 func NewKeystoneAuth(identityEndpoint string, role string) *KeystoneAuth {
 	return &KeystoneAuth{
-		ctx:              context.Background(),
+		httpClient:       http.Client{Timeout: httpTimeout},
 		identityEndpoint: identityEndpoint,
 		role:             role,
 	}
@@ -30,22 +38,24 @@ func (k *KeystoneAuth) GetName() string {
 }
 
 func (k *KeystoneAuth) Authenticate(secret string, s *terraform.State) (bool, error) {
-	authOpts := gophercloud.AuthOptions{
-		IdentityEndpoint: k.identityEndpoint,
-		TokenID:          secret,
+	if secret == "" {
+		return false, errors.New("keystone token is empty")
 	}
 
-	provider, err := openstack.AuthenticatedClient(k.ctx, authOpts)
+	// NewClient doesn't send a request, unlike AuthenticatedClient, which would already fetch the token.
+	provider, err := openstack.NewClient(k.identityEndpoint)
 	if err != nil {
 		return false, err
 	}
+	provider.HTTPClient = k.httpClient
+	provider.SetToken(secret)
 
 	identityClient, err := openstack.NewIdentityV3(provider, gophercloud.EndpointOpts{})
 	if err != nil {
 		return false, err
 	}
 
-	result := tokens.Get(k.ctx, identityClient, secret)
+	result := tokens.Get(context.Background(), identityClient, secret)
 	if result.Err != nil {
 		return false, result.Err
 	}
