@@ -3,13 +3,15 @@ package internal
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
 )
 
 // SecretEnvOrFile returns the value of an environment variable or the content of a file.
-// If both are set, the file content is returned.
+// If both are set, the file content is returned. Trailing newlines are removed from it, as many
+// tools add one at the end of a file. Other whitespace is kept, it could be part of the secret.
 func SecretEnvOrFile(envName, envFileName string) (string, error) {
 	env := viper.GetString(envName)
 	envFile := viper.GetString(envFileName)
@@ -24,7 +26,7 @@ func SecretEnvOrFile(envName, envFileName string) (string, error) {
 			return "", fmt.Errorf("reading %s: %w", envFile, err)
 		}
 
-		return string(envFileContent), nil
+		return strings.TrimRight(string(envFileContent), "\r\n"), nil
 	}
 
 	return env, nil

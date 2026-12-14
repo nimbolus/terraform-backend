@@ -66,6 +66,8 @@ The following table describes the default configuration, although the backend se
 | AUTH_BASIC_ENABLED   | bool   | `true`      | HTTP basic auth is enabled by default (checkout [docs/auth.md](./docs/auth.md) for other options)                    |
 | FORCE_UNLOCK_ENABLED | bool   | `true`      | Force-unlock feature enables the native Terraform behavior which unlocks the state even if no lock id was sent       |
 
+Trailing newlines are removed from secrets that are read from a file with a `*_FILE` variable. Other whitespace is kept.
+
 ## Usage
 
 The path to the state is: `/state/<project-id>/<state-name>`.
