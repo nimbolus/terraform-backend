@@ -12,7 +12,6 @@ import (
 	"github.com/go-redsync/redsync/v4/redis"
 	rsredigo "github.com/go-redsync/redsync/v4/redis/redigo"
 	redigo "github.com/gomodule/redigo/redis"
-	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/nimbolus/terraform-backend/pkg/terraform"
@@ -27,15 +26,19 @@ type Lock struct {
 	pool   *redigo.Pool
 	rsPool redis.Pool
 	client *redsync.Redsync
+	expiry time.Duration
 }
 
-func NewLock(pool *redigo.Pool) *Lock {
+// NewLock creates a lock backend, whose state locks expire after the given time. With an expiry
+// of zero, a state lock is only removed by an unlock.
+func NewLock(pool *redigo.Pool, expiry time.Duration) *Lock {
 	rsPool := rsredigo.NewPool(pool)
 
 	return &Lock{
 		pool:   pool,
 		rsPool: rsPool,
 		client: redsync.New(rsPool),
+		expiry: expiry,
 	}
 }
 
@@ -44,11 +47,10 @@ func (r *Lock) GetName() string {
 }
 
 func (r *Lock) Lock(s *terraform.State) (locked bool, err error) {
-	mutex := r.client.NewMutex(lockKey, redsync.WithExpiry(12*time.Hour), redsync.WithTries(1), redsync.WithGenValueFunc(func() (string, error) {
-		return uuid.New().String(), nil
-	}))
+	// The mutex only protects the access to the state lock and is held for a few milliseconds, so
+	// the default retries and expiry of redsync fit.
+	mutex := r.client.NewMutex(lockKey + "-" + s.ID)
 
-	// lock the global redis mutex
 	if err := mutex.Lock(); err != nil {
 		log.Errorf("failed to lock redsync mutex: %v", err)
 
@@ -56,7 +58,6 @@ func (r *Lock) Lock(s *terraform.State) (locked bool, err error) {
 	}
 
 	defer func() {
-		// unlock the global redis mutex
 		if _, mutErr := mutex.Unlock(); mutErr != nil {
 			log.Errorf("failed to unlock redsync mutex: %v", mutErr)
 
@@ -94,11 +95,10 @@ func (r *Lock) Lock(s *terraform.State) (locked bool, err error) {
 }
 
 func (r *Lock) Unlock(s *terraform.State) (unlocked bool, err error) {
-	mutex := r.client.NewMutex(lockKey, redsync.WithExpiry(12*time.Hour), redsync.WithTries(1), redsync.WithGenValueFunc(func() (string, error) {
-		return uuid.New().String(), nil
-	}))
+	// The mutex only protects the access to the state lock and is held for a few milliseconds, so
+	// the default retries and expiry of redsync fit.
+	mutex := r.client.NewMutex(lockKey + "-" + s.ID)
 
-	// lock the global redis mutex
 	if err := mutex.Lock(); err != nil {
 		log.Errorf("failed to lock redsync mutex: %v", err)
 
@@ -106,7 +106,6 @@ func (r *Lock) Unlock(s *terraform.State) (unlocked bool, err error) {
 	}
 
 	defer func() {
-		// unlock the global redis mutex
 		if _, mutErr := mutex.Unlock(); mutErr != nil {
 			log.Errorf("failed to unlock redsync mutex: %v", mutErr)
 
@@ -117,8 +116,10 @@ func (r *Lock) Unlock(s *terraform.State) (unlocked bool, err error) {
 	}()
 
 	lock, err := r.getLock(s)
-	if err != nil {
+	if errors.Is(err, redigo.ErrNil) {
 		return false, nil
+	} else if err != nil {
+		return false, err
 	}
 
 	if !lock.Equal(s.Lock) {
@@ -132,29 +133,7 @@ func (r *Lock) Unlock(s *terraform.State) (unlocked bool, err error) {
 	return true, nil
 }
 
-func (r *Lock) GetLock(s *terraform.State) (lock terraform.LockInfo, err error) {
-	mutex := r.client.NewMutex(lockKey, redsync.WithExpiry(12*time.Hour), redsync.WithTries(1), redsync.WithGenValueFunc(func() (string, error) {
-		return uuid.New().String(), nil
-	}))
-
-	// lock the global redis mutex
-	if err := mutex.Lock(); err != nil {
-		log.Errorf("failed to lock redsync mutex: %v", err)
-
-		return terraform.LockInfo{}, err
-	}
-
-	defer func() {
-		// unlock the global redis mutex
-		if _, mutErr := mutex.Unlock(); mutErr != nil {
-			log.Errorf("failed to unlock redsync mutex: %v", mutErr)
-
-			if err != nil {
-				err = errors.Join(err, mutErr)
-			}
-		}
-	}()
-
+func (r *Lock) GetLock(s *terraform.State) (terraform.LockInfo, error) {
 	return r.getLock(s)
 }
 
@@ -175,7 +154,12 @@ func (r *Lock) setLock(s *terraform.State) error {
 
 	lockString := base64.StdEncoding.EncodeToString(rawLock)
 
-	reply, err := redigo.String(conn.Do("SET", s.ID, lockString, "NX", "PX", int(12*time.Hour/time.Millisecond)))
+	args := redigo.Args{s.ID, lockString, "NX"}
+	if r.expiry > 0 {
+		args = args.Add("PX", r.expiry.Milliseconds())
+	}
+
+	reply, err := redigo.String(conn.Do("SET", args...))
 	if err != nil {
 		return err
 	}
